@@ -72,14 +72,19 @@ pub fn detect_flags(t: &TagData) -> Vec<Finding> {
         return findings;
     }
 
-    if let Some(sw) = &t.software {
+    if let Some(sw) = t
+        .software
+        .as_ref()
+        .filter(|sw| !is_camera_firmware(sw, t.make.as_deref(), t.model.as_deref()))
+    {
         findings.push(Finding {
             code: FlagCode::SoftwareTag,
             title: "Editing software tag present".into(),
             explanation: "The Software tag records the last program that wrote the \
                 file. A value here (e.g. Photoshop, GIMP) means the image was saved by \
                 software after capture — the file has been edited or at least re-encoded, \
-                and is not a bit-for-bit camera original."
+                and is not a bit-for-bit camera original. (Camera and phone firmware \
+                versions, which cameras also write to this tag, are not flagged.)"
                 .into(),
             detail: format!("Software tag: \"{sw}\""),
         });
@@ -227,6 +232,81 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// Cameras and phones write their own firmware / OS version into the Software
+/// tag (iPhone: "17.2.1", Canon: "Firmware Version 1.8.2", Sony: "ILCE-7M3
+/// v3.00", Nikon: "Ver.1.10", Fujifilm: "Digital Camera X-T4 Ver1.20", Samsung:
+/// "G991BXXS5DVL1"). That is the device that took the photo, not editing
+/// software, so it must not raise `SOFTWARE_TAG`.
+///
+/// This is an allowlist on purpose: a value counts as firmware only if, after
+/// dropping the camera's own Make/Model words and generic words like "Firmware",
+/// "Version" or "Digital Camera", nothing is left but dotted version numbers. A
+/// named program (Photoshop, GIMP, Snapseed...) always leaves a name behind, so
+/// unknown or new editors are still flagged.
+fn is_camera_firmware(software: &str, make: Option<&str>, model: Option<&str>) -> bool {
+    let software = software.trim();
+    if software.is_empty() {
+        return false;
+    }
+    // Samsung-style build code, e.g. "G991BXXS5DVL1": one token of 8+ upper-case
+    // letters and digits, mixing both.
+    if software.len() >= 8
+        && software
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && software.bytes().any(|b| b.is_ascii_digit())
+        && software.bytes().filter(|b| b.is_ascii_uppercase()).count() >= 3
+    {
+        return true;
+    }
+
+    let device_words: Vec<String> = make
+        .into_iter()
+        .chain(model)
+        .flat_map(|s| s.split_whitespace())
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    const GENERIC: [&str; 7] = [
+        "firmware", "version", "ver", "ver.", "v", "digital", "camera",
+    ];
+
+    let mut saw_version = false;
+    for token in software.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        if is_version_token(&lower) {
+            saw_version = true;
+        } else if !GENERIC.contains(&lower.as_str()) && !device_words.contains(&lower) {
+            return false;
+        }
+    }
+    saw_version
+}
+
+/// "17.2.1", "v3.00", "ver1.20", "ver.1.10", "1.0.1a": a dotted number with an
+/// optional "v"/"ver"/"ver." prefix and an optional trailing letter.
+fn is_version_token(t: &str) -> bool {
+    let t = t
+        .strip_prefix("ver.")
+        .or_else(|| t.strip_prefix("ver"))
+        .or_else(|| t.strip_prefix('v'))
+        .unwrap_or(t);
+    let t = t
+        .strip_suffix(|c: char| c.is_ascii_lowercase())
+        .unwrap_or(t);
+    let mut parts = t.split('.');
+    let first_ok = parts
+        .next()
+        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let mut rest = 0;
+    for p in parts {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        rest += 1;
+    }
+    first_ok && rest >= 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +353,53 @@ mod tests {
         let findings = detect_flags(&t);
         assert_eq!(codes(&findings), vec![FlagCode::SoftwareTag]);
         assert!(findings[0].detail.contains("Photoshop"));
+    }
+
+    fn with_software(software: &str, make: &str, model: &str) -> Vec<FlagCode> {
+        let mut t = clean_data();
+        t.software = Some(software.into());
+        t.make = Some(make.into());
+        t.model = Some(model.into());
+        codes(&detect_flags(&t))
+    }
+
+    #[test]
+    fn camera_and_phone_firmware_is_not_an_editing_flag() {
+        for (sw, make, model) in [
+            ("17.2.1", "Apple", "iPhone 15 Pro"),
+            ("16.0", "Apple", "iPhone 13"),
+            ("12.5.7", "Apple", "iPhone 6"),
+            ("Firmware Version 1.8.2", "Canon", "Canon EOS R5"),
+            ("ILCE-7M3 v3.00", "SONY", "ILCE-7M3"),
+            ("Ver.1.10", "NIKON CORPORATION", "NIKON Z 6"),
+            ("Digital Camera X-T4 Ver1.20", "FUJIFILM", "X-T4"),
+            ("G991BXXS5DVL1", "samsung", "SM-G991B"),
+        ] {
+            assert!(
+                with_software(sw, make, model).is_empty(),
+                "{sw:?} from {make} {model} should not be flagged"
+            );
+        }
+    }
+
+    #[test]
+    fn editing_software_is_still_flagged_even_with_a_version() {
+        for sw in [
+            "Adobe Photoshop 25.0 (Windows)",
+            "Adobe Photoshop Lightroom Classic 13.0 (Macintosh)",
+            "GIMP 2.10.38",
+            "Snapseed 2.0",
+            "Photos 7.0",
+            "Some New Editor v1.2",
+            "Editor",
+            "Paint.NET 5.0.1",
+        ] {
+            assert_eq!(
+                with_software(sw, "Apple", "iPhone 15 Pro"),
+                vec![FlagCode::SoftwareTag],
+                "{sw:?} should be flagged"
+            );
+        }
     }
 
     #[test]

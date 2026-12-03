@@ -58,7 +58,7 @@ Flags are leads, not proof — run `exifguard check <file>` for details.
 | Code | Meaning |
 | --- | --- |
 | `NO_EXIF` | No EXIF metadata at all — suspicious on a claimed camera original. |
-| `SOFTWARE_TAG` | A Software tag (e.g. Photoshop, GIMP) shows the file was saved by software after capture. |
+| `SOFTWARE_TAG` | A Software tag naming a program (e.g. Photoshop, GIMP) shows the file was saved by software after capture. Camera and phone firmware versions that cameras write to the same tag (iPhone `17.2.1`, Canon `Firmware Version 1.8.2`, Sony `ILCE-7M3 v3.00`, Nikon `Ver.1.10`) are not flagged. |
 | `MISSING_DATETIME_ORIGINAL` | The capture timestamp is absent or unparseable. |
 | `DATETIME_MTIME_MISMATCH` | EXIF claims the photo was taken *after* the file on disk was last written — impossible for an untouched original. EXIF time is the camera's local clock, so it's converted with `OffsetTimeOriginal` when the camera recorded one; without it, the flag only fires when the capture time is more than 14 hours ahead (the widest time-zone offset). |
 | `MISSING_CAMERA_INFO` | Camera Make and/or Model missing on a claimed original. |

@@ -377,3 +377,55 @@ fn check_rejects_missing_file() {
     let (_, _, ok) = run(&["check", "/nonexistent/photo.jpg"]);
     assert!(!ok);
 }
+
+/// Build a photo with the given Make/Model/Software and return the flag codes.
+fn software_case(name: &str, make: &str, model: &str, software: &str) -> Vec<String> {
+    let dir = FixtureDir::new(name);
+    let tiff = build_tiff(&[
+        primary(exif::Tag::Make, ascii(make)),
+        primary(exif::Tag::Model, ascii(model)),
+        primary(exif::Tag::Software, ascii(software)),
+        primary(exif::Tag::DateTimeOriginal, ascii("2024:03:10 14:22:01")),
+    ]);
+    let jpg = build_jpeg(Some(&tiff), 4032, 3024);
+    let p = dir.write("photo.jpg", &jpg);
+    let report = check_json(&p);
+    // The Software value is still reported, flagged or not.
+    assert_eq!(report["tags"]["software"], software);
+    flag_codes(&report)
+}
+
+#[test]
+fn iphone_ios_version_is_not_editing_software() {
+    let codes = software_case("iphone", "Apple", "iPhone 15 Pro", "17.2.1");
+    assert!(
+        !codes.contains(&"SOFTWARE_TAG".to_string()),
+        "iOS version flagged as editing software: {codes:?}"
+    );
+}
+
+#[test]
+fn camera_firmware_strings_are_not_editing_software() {
+    for (name, make, model, sw) in [
+        ("canon", "Canon", "Canon EOS R5", "Firmware Version 1.8.2"),
+        ("sony", "SONY", "ILCE-7M3", "ILCE-7M3 v3.00"),
+        ("nikon", "NIKON CORPORATION", "NIKON Z 6", "Ver.1.10"),
+    ] {
+        let codes = software_case(name, make, model, sw);
+        assert!(
+            !codes.contains(&"SOFTWARE_TAG".to_string()),
+            "{sw:?} flagged as editing software: {codes:?}"
+        );
+    }
+}
+
+#[test]
+fn editing_software_on_a_phone_photo_is_still_flagged() {
+    let codes = software_case(
+        "iphone-lightroom",
+        "Apple",
+        "iPhone 15 Pro",
+        "Adobe Photoshop Lightroom Classic 13.0 (Macintosh)",
+    );
+    assert!(codes.contains(&"SOFTWARE_TAG".to_string()), "{codes:?}");
+}
