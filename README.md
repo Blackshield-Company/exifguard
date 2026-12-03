@@ -60,9 +60,9 @@ Flags are leads, not proof — run `exifguard check <file>` for details.
 | `NO_EXIF` | No EXIF metadata at all — suspicious on a claimed camera original. |
 | `SOFTWARE_TAG` | A Software tag (e.g. Photoshop, GIMP) shows the file was saved by software after capture. |
 | `MISSING_DATETIME_ORIGINAL` | The capture timestamp is absent or unparseable. |
-| `DATETIME_MTIME_MISMATCH` | EXIF claims the photo was taken *after* the file on disk was last written — impossible for an untouched original. |
+| `DATETIME_MTIME_MISMATCH` | EXIF claims the photo was taken *after* the file on disk was last written — impossible for an untouched original. EXIF time is the camera's local clock, so it's converted with `OffsetTimeOriginal` when the camera recorded one; without it, the flag only fires when the capture time is more than 14 hours ahead (the widest time-zone offset). |
 | `MISSING_CAMERA_INFO` | Camera Make and/or Model missing on a claimed original. |
-| `THUMBNAIL_MISMATCH` | The embedded preview thumbnail's aspect ratio doesn't match the main image — a classic sign the image was edited while the thumbnail (or vice versa) was left behind. |
+| `THUMBNAIL_MISMATCH` | The embedded preview thumbnail's aspect ratio doesn't match the main image — a classic sign the image was edited while the thumbnail (or vice versa) was left behind. The thumbnail size is read from the embedded JPEG itself. A standard 160x120 (DCF) thumbnail on a 3:2 or 16:9 photo is letterboxed by the camera and isn't flagged. |
 
 Every finding in the output includes a plain-language explanation of why it matters.
 

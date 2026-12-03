@@ -12,7 +12,12 @@ pub struct TagData {
     /// Software tag (EXIF tag 0x0131), e.g. "Adobe Photoshop".
     pub software: Option<String>,
     /// DateTimeOriginal (EXIF tag 0x9003), raw string "YYYY:MM:DD HH:MM:SS".
+    /// This is the camera's local wall-clock time.
     pub datetime_original: Option<String>,
+    /// OffsetTimeOriginal (EXIF tag 0x9011), e.g. "+02:00": the UTC offset
+    /// of DateTimeOriginal, when the camera recorded one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_time_original: Option<String>,
     /// File modification time as Unix epoch seconds.
     pub file_mtime: Option<i64>,
     /// Camera Make (EXIF tag 0x010F).
@@ -36,6 +41,33 @@ impl TagData {
         let s = self.datetime_original.as_deref()?.trim().to_string();
         parse_exif_datetime(&s)
     }
+
+    /// UTC offset of DateTimeOriginal in seconds, parsed from
+    /// OffsetTimeOriginal ("+HH:MM" / "-HH:MM"). None if absent or malformed.
+    pub fn offset_original_secs(&self) -> Option<i64> {
+        parse_utc_offset(self.offset_time_original.as_deref()?)
+    }
+}
+
+/// Parse an EXIF offset string like "+02:00" or "-05:30" into seconds east of
+/// UTC. Returns None for malformed or out-of-range values.
+pub fn parse_utc_offset(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (sign, rest) = match s.as_bytes().first()? {
+        b'+' => (1, &s[1..]),
+        b'-' => (-1, &s[1..]),
+        _ => return None,
+    };
+    let (h, m) = rest.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let h: i64 = h.parse().ok()?;
+    let m: i64 = m.parse().ok()?;
+    if h > 14 || m > 59 {
+        return None;
+    }
+    Some(sign * (h * 3600 + m * 60))
 }
 
 /// Parse "YYYY:MM:DD HH:MM:SS" into epoch seconds (UTC assumption).
