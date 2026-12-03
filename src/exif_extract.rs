@@ -34,6 +34,7 @@ pub fn analyze_file(path: &Path) -> Result<AnalysisReport> {
         // DateTimeOriginal; kamadak-exif flattens sub-IFDs into the field
         // list. Search all IFDs for the tag.
         tags.datetime_original = ascii_field_any(&exif, Tag::DateTimeOriginal);
+        tags.offset_time_original = ascii_field_any(&exif, Tag::OffsetTimeOriginal);
 
         // EXIF-declared pixel dimensions, if present (fallback for SOF parse).
         if tags.image_dimensions.is_none() {
@@ -47,11 +48,23 @@ pub fn analyze_file(path: &Path) -> Result<AnalysisReport> {
         // Thumbnail = IFD1. kamadak-exif exposes it as ifd_num In(1).
         let thumb_fields: Vec<_> = exif.fields().filter(|f| f.ifd_num == In(1)).collect();
         tags.thumbnail_present = !thumb_fields.is_empty();
-        let tw = uint_field(&exif, Tag::PixelXDimension, In(1));
-        let th = uint_field(&exif, Tag::PixelYDimension, In(1));
-        if let (Some(w), Some(h)) = (tw, th) {
-            tags.thumbnail_dimensions = Some((w, h));
-        }
+        // Real cameras store the thumbnail as a small JPEG that IFD1 points
+        // to (JPEGInterchangeFormat/Length, offsets from the TIFF header).
+        // IFD1 normally has no width/height tags, so read the thumbnail's own
+        // SOF marker first, then fall back to any IFD1 dimension tags.
+        tags.thumbnail_dimensions = thumbnail_jpeg_dimensions(&exif)
+            .or_else(|| {
+                both(
+                    uint_field(&exif, Tag::PixelXDimension, In(1)),
+                    uint_field(&exif, Tag::PixelYDimension, In(1)),
+                )
+            })
+            .or_else(|| {
+                both(
+                    uint_field(&exif, Tag::ImageWidth, In(1)),
+                    uint_field(&exif, Tag::ImageLength, In(1)),
+                )
+            });
     }
 
     let findings = detect_flags(&tags);
@@ -60,6 +73,21 @@ pub fn analyze_file(path: &Path) -> Result<AnalysisReport> {
         tags,
         findings,
     ))
+}
+
+fn both(w: Option<u32>, h: Option<u32>) -> Option<(u32, u32)> {
+    match (w, h) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
+    }
+}
+
+/// Dimensions of the embedded JPEG thumbnail, read from its SOF marker.
+fn thumbnail_jpeg_dimensions(exif: &Exif) -> Option<(u32, u32)> {
+    let offset = uint_field(exif, Tag::JPEGInterchangeFormat, In(1))? as usize;
+    let len = uint_field(exif, Tag::JPEGInterchangeFormatLength, In(1))? as usize;
+    let thumb = exif.buf().get(offset..offset.checked_add(len)?)?;
+    jpeg_dimensions(thumb)
 }
 
 fn ascii_field(exif: &Exif, tag: Tag, ifd_num: In) -> Option<String> {

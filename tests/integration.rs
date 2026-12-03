@@ -229,6 +229,79 @@ fn thumbnail_aspect_mismatch_is_flagged() {
     );
 }
 
+/// TIFF block shaped like a real camera's: IFD1 carries only the embedded
+/// JPEG thumbnail (JPEGInterchangeFormat/Length), no width/height tags.
+fn build_tiff_with_jpeg_thumbnail(fields: &[exif::Field], thumb: &[u8]) -> Vec<u8> {
+    let mut w = exif::experimental::Writer::new();
+    for f in fields {
+        w.push_field(f);
+    }
+    w.set_jpeg(thumb, exif::In::THUMBNAIL);
+    let mut buf = Cursor::new(Vec::new());
+    w.write(&mut buf, false).expect("write tiff");
+    buf.into_inner()
+}
+
+fn camera_fields() -> Vec<exif::Field> {
+    vec![
+        primary(exif::Tag::Make, ascii("TestCam")),
+        primary(exif::Tag::Model, ascii("Model X")),
+        primary(exif::Tag::DateTimeOriginal, ascii("2024:03:10 14:22:01")),
+    ]
+}
+
+#[test]
+fn stale_embedded_jpeg_thumbnail_is_flagged() {
+    let dir = FixtureDir::new("realthumb-stale");
+    let thumb = build_jpeg(None, 160, 120); // 4:3 thumbnail left behind
+    let tiff = build_tiff_with_jpeg_thumbnail(&camera_fields(), &thumb);
+    let jpg = build_jpeg(Some(&tiff), 3000, 3000); // main image cropped square
+    let p = dir.write("cropped.jpg", &jpg);
+
+    let report = check_json(&p);
+    assert_eq!(
+        report["tags"]["thumbnail_dimensions"],
+        serde_json::json!([160, 120])
+    );
+    assert!(
+        flag_codes(&report).contains(&"THUMBNAIL_MISMATCH".to_string()),
+        "{:?}",
+        flag_codes(&report)
+    );
+}
+
+#[test]
+fn matching_embedded_jpeg_thumbnail_is_clean() {
+    let dir = FixtureDir::new("realthumb-ok");
+    let thumb = build_jpeg(None, 160, 120);
+    let tiff = build_tiff_with_jpeg_thumbnail(&camera_fields(), &thumb);
+    let jpg = build_jpeg(Some(&tiff), 4000, 3000);
+    let p = dir.write("original.jpg", &jpg);
+
+    let report = check_json(&p);
+    assert_eq!(
+        report["tags"]["thumbnail_dimensions"],
+        serde_json::json!([160, 120])
+    );
+    assert_eq!(flag_codes(&report), Vec::<String>::new());
+}
+
+#[test]
+fn offset_time_original_is_read_from_the_file() {
+    let dir = FixtureDir::new("offset");
+    let tiff = build_tiff(&[
+        primary(exif::Tag::Make, ascii("TestCam")),
+        primary(exif::Tag::Model, ascii("Model X")),
+        primary(exif::Tag::DateTimeOriginal, ascii("2024:03:10 14:22:01")),
+        primary(exif::Tag::OffsetTimeOriginal, ascii("+02:00")),
+    ]);
+    let jpg = build_jpeg(Some(&tiff), 4000, 3000);
+    let p = dir.write("offset.jpg", &jpg);
+
+    let report = check_json(&p);
+    assert_eq!(report["tags"]["offset_time_original"], "+02:00");
+}
+
 #[test]
 fn plausible_original_is_clean() {
     let dir = FixtureDir::new("clean");

@@ -45,6 +45,10 @@ pub struct Finding {
     pub detail: String,
 }
 
+/// Largest UTC offset in use (UTC+14, Line Islands). DateTimeOriginal without
+/// OffsetTimeOriginal can be up to this far ahead of UTC on a real original.
+const MAX_UTC_OFFSET_SECS: i64 = 14 * 3600;
+
 /// Run all flag-detection rules against normalized tag data.
 ///
 /// Pure function of `TagData` — unit-testable without real image files.
@@ -95,9 +99,26 @@ pub fn detect_flags(t: &TagData) -> Vec<Finding> {
                 None => "DateTimeOriginal tag absent".into(),
             },
         }),
-        Some(dto) => {
+        Some(dto_local) => {
             if let Some(mtime) = t.file_mtime {
-                if dto > mtime {
+                // DateTimeOriginal is local camera time, mtime is UTC. With a
+                // recorded offset we can convert exactly. Without one, the
+                // capture instant could be anywhere from UTC-12 to UTC+14, so
+                // only call it impossible if it's later than mtime under every
+                // offset (i.e. more than 14 hours ahead).
+                let (dto_utc, slack, tz_note) = match t.offset_original_secs() {
+                    Some(off) => (
+                        dto_local - off,
+                        0,
+                        format!(" (OffsetTimeOriginal {})", t.offset_time_original.as_deref().unwrap_or("")),
+                    ),
+                    None => (
+                        dto_local,
+                        MAX_UTC_OFFSET_SECS,
+                        " (no OffsetTimeOriginal; allowed up to 14 hours for the camera's time zone)".to_string(),
+                    ),
+                };
+                if dto_utc - slack > mtime {
                     findings.push(Finding {
                         code: FlagCode::DateTimeMtimeMismatch,
                         title: "DateTimeOriginal is later than the file's modification time".into(),
@@ -109,8 +130,9 @@ pub fn detect_flags(t: &TagData) -> Vec<Finding> {
                             get copied and re-saved.)"
                             .into(),
                         detail: format!(
-                            "DateTimeOriginal: {}, file mtime: {}",
+                            "DateTimeOriginal: {}{}, file mtime: {}",
                             t.datetime_original.as_deref().unwrap_or("?"),
+                            tz_note,
                             format_epoch(mtime)
                         ),
                     });
@@ -143,7 +165,10 @@ pub fn detect_flags(t: &TagData) -> Vec<Finding> {
             let ratio_thumb = tw as f64 / th as f64;
             let ratio_main = iw as f64 / ih as f64;
             let rel_diff = ((ratio_thumb - ratio_main) / ratio_main).abs();
-            if rel_diff > 0.01 {
+            // Allow one pixel of rounding in the thumbnail's height: small
+            // thumbnails can't hit the exact ratio (e.g. 64x40 for 100x64).
+            let rounding_only = (th as f64 - tw as f64 / ratio_main).abs() <= 1.0;
+            if rel_diff > 0.01 && !rounding_only && !is_dcf_letterbox((tw, th), (iw, ih)) {
                 findings.push(Finding {
                     code: FlagCode::ThumbnailMismatch,
                     title: "Embedded thumbnail dimensions don't match the main image".into(),
@@ -164,6 +189,16 @@ pub fn detect_flags(t: &TagData) -> Vec<Finding> {
     }
 
     findings
+}
+
+/// The DCF camera standard uses a fixed 160x120 thumbnail. Cameras with a
+/// wider sensor (3:2, 16:9) letterbox the picture inside it, so a 160x120
+/// thumbnail on an image wider than 4:3 (same orientation) is normal, not a
+/// sign of editing.
+fn is_dcf_letterbox((tw, th): (u32, u32), (iw, ih): (u32, u32)) -> bool {
+    let landscape = (tw, th) == (160, 120) && iw > ih && (iw as f64 / ih as f64) > 4.0 / 3.0;
+    let portrait = (tw, th) == (120, 160) && ih > iw && (ih as f64 / iw as f64) > 4.0 / 3.0;
+    landscape || portrait
 }
 
 /// Format epoch seconds as a readable UTC date-time (for detail strings).
@@ -202,6 +237,7 @@ mod tests {
             has_exif: true,
             software: None,
             datetime_original: Some("2024:03:10 14:22:01".into()),
+            offset_time_original: None,
             file_mtime: Some(crate::tags::parse_exif_datetime("2024:03:11 09:00:00").unwrap()),
             make: Some("Canon".into()),
             model: Some("Canon EOS R5".into()),
@@ -275,6 +311,59 @@ mod tests {
     }
 
     #[test]
+    fn local_time_ahead_of_utc_without_offset_is_not_flagged() {
+        // Shot at 14:00 local in UTC+2 (12:00 UTC), copied at 12:30 UTC.
+        let mut t = clean_data();
+        t.datetime_original = Some("2024:03:10 14:00:00".into());
+        t.file_mtime = Some(crate::tags::parse_exif_datetime("2024:03:10 12:30:00").unwrap());
+        assert!(detect_flags(&t).is_empty());
+    }
+
+    #[test]
+    fn offset_time_original_is_applied() {
+        let mut t = clean_data();
+        t.datetime_original = Some("2024:03:10 14:00:00".into());
+        t.file_mtime = Some(crate::tags::parse_exif_datetime("2024:03:10 12:30:00").unwrap());
+        // +02:00: capture was 12:00 UTC, before mtime. Clean.
+        t.offset_time_original = Some("+02:00".into());
+        assert!(detect_flags(&t).is_empty());
+        // +00:00: capture was 14:00 UTC, after mtime. Impossible.
+        t.offset_time_original = Some("+00:00".into());
+        let findings = detect_flags(&t);
+        assert_eq!(codes(&findings), vec![FlagCode::DateTimeMtimeMismatch]);
+        assert!(findings[0].detail.contains("+00:00"));
+    }
+
+    #[test]
+    fn dcf_letterboxed_thumbnail_on_3_2_image_is_not_flagged() {
+        let mut t = clean_data();
+        t.image_dimensions = Some((6000, 4000)); // 3:2 DSLR
+        t.thumbnail_dimensions = Some((160, 120)); // DCF standard, letterboxed
+        assert!(detect_flags(&t).is_empty());
+        // But a 160x120 thumbnail on a square crop still is.
+        t.image_dimensions = Some((4000, 4000));
+        assert_eq!(codes(&detect_flags(&t)), vec![FlagCode::ThumbnailMismatch]);
+    }
+
+    #[test]
+    fn one_pixel_thumbnail_rounding_is_not_flagged() {
+        let mut t = clean_data();
+        t.image_dimensions = Some((100, 64));
+        t.thumbnail_dimensions = Some((64, 40)); // 64 / 1.5625 = 40.96
+        assert!(detect_flags(&t).is_empty());
+    }
+
+    #[test]
+    fn utc_offset_parsing() {
+        assert_eq!(crate::tags::parse_utc_offset("+02:00"), Some(7200));
+        assert_eq!(crate::tags::parse_utc_offset("-05:30"), Some(-19800));
+        assert_eq!(crate::tags::parse_utc_offset("+14:00"), Some(50400));
+        assert_eq!(crate::tags::parse_utc_offset("02:00"), None);
+        assert_eq!(crate::tags::parse_utc_offset("+15:00"), None);
+        assert_eq!(crate::tags::parse_utc_offset("   :  "), None);
+    }
+
+    #[test]
     fn missing_make_and_model_are_flagged() {
         let mut t = clean_data();
         t.make = None;
@@ -327,6 +416,7 @@ mod tests {
             has_exif: true,
             software: Some("GIMP 2.10.38".into()),
             datetime_original: None,
+            offset_time_original: None,
             file_mtime: Some(1_700_000_000),
             make: None,
             model: Some("Pixel".into()),
