@@ -325,6 +325,73 @@ fn plausible_original_is_clean() {
 }
 
 #[test]
+fn scan_matches_jpeg_extensions_case_insensitively_and_sorts_paths() {
+    let dir = FixtureDir::new("extension-sorting");
+    let paths = [
+        dir.write("z.JPG", &build_jpeg(None, 640, 480)),
+        dir.write("a.JpEg", &build_jpeg(None, 640, 480)),
+        dir.write("m.JPEG", &build_jpeg(None, 640, 480)),
+    ];
+    dir.write("ignored.jpg.bak", &build_jpeg(None, 640, 480));
+    dir.write("ignored.txt", &build_jpeg(None, 640, 480));
+    dir.write("noextension", &build_jpeg(None, 640, 480));
+    let mut expected: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    expected.sort();
+
+    let (stdout, stderr, ok) = run(&["scan", dir.path.to_str().unwrap(), "--json"]);
+    assert!(ok, "scan failed: {stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    let reports: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON array");
+    let rows = reports.as_array().unwrap();
+    let actual: Vec<&str> = rows
+        .iter()
+        .map(|row| row["path"].as_str().unwrap())
+        .collect();
+
+    assert_eq!(actual, expected);
+    assert!(rows
+        .iter()
+        .all(|row| flag_codes(row) == vec!["NO_EXIF".to_string()]));
+}
+
+#[test]
+fn empty_scan_has_consistent_table_and_json_output() {
+    let dir = FixtureDir::new("empty-scan");
+    dir.write("not-a-photo.txt", b"text");
+
+    let (stdout, stderr, ok) = run(&["scan", dir.path.to_str().unwrap()]);
+    assert!(ok, "scan failed: {stderr}");
+    assert_eq!(stdout, "No JPEG/JPG files found.\n");
+
+    let (stdout, stderr, ok) = run(&["scan", dir.path.to_str().unwrap(), "--json"]);
+    assert!(ok, "scan failed: {stderr}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stdout).unwrap(),
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn scan_and_check_reject_the_wrong_path_type() {
+    let dir = FixtureDir::new("wrong-path-type");
+    let file = dir.write("photo.jpg", &build_jpeg(None, 640, 480));
+
+    let (stdout, stderr, ok) = run(&["scan", file.to_str().unwrap(), "--json"]);
+    assert!(!ok);
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("not a directory:"), "{stderr}");
+    assert!(stderr.contains("photo.jpg"), "{stderr}");
+
+    let (stdout, stderr, ok) = run(&["check", dir.path.to_str().unwrap(), "--json"]);
+    assert!(!ok);
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("not a file:"), "{stderr}");
+}
+
+#[test]
 fn scan_recurses_and_reports_json_array() {
     let dir = FixtureDir::new("scan");
     let edited_tiff = build_tiff(&[
@@ -374,8 +441,14 @@ fn scan_table_output_mentions_flags_and_totals() {
 
 #[test]
 fn check_rejects_missing_file() {
-    let (_, _, ok) = run(&["check", "/nonexistent/photo.jpg"]);
+    let dir = FixtureDir::new("missing-file");
+    let missing = dir.path.join("missing.jpg");
+    let (stdout, stderr, ok) = run(&["check", missing.to_str().unwrap()]);
+
     assert!(!ok);
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("not a file:"), "{stderr}");
+    assert!(stderr.contains("missing.jpg"), "{stderr}");
 }
 
 /// Build a photo with the given Make/Model/Software and return the flag codes.
