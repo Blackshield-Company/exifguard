@@ -80,20 +80,39 @@ pub fn parse_exif_datetime(s: &str) -> Option<i64> {
     if parts.next().is_some() {
         return None;
     }
-    let d: Vec<i64> = date
-        .split(':')
-        .map(|p| p.parse().ok())
-        .collect::<Option<_>>()?;
-    let t: Vec<i64> = time
-        .split(':')
-        .map(|p| p.parse().ok())
-        .collect::<Option<_>>()?;
-    if d.len() != 3 || t.len() != 3 {
+    let d: Vec<&str> = date.split(':').collect();
+    let t: Vec<&str> = time.split(':').collect();
+    if d.len() != 3
+        || t.len() != 3
+        || d[0].len() != 4
+        || d[1..].iter().any(|p| p.len() != 2)
+        || t.iter().any(|p| p.len() != 2)
+    {
         return None;
     }
+    let d: Vec<i64> = d
+        .into_iter()
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let t: Vec<i64> = t
+        .into_iter()
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
     let (y, m, day) = (d[0], d[1], d[2]);
     let (hh, mm, ss) = (t[0], t[1], t[2]);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || hh > 23 || mm > 59 || ss > 60 {
+    let days_in_month = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=9999).contains(&y)
+        || !(1..=days_in_month).contains(&day)
+        || !(0..=23).contains(&hh)
+        || !(0..=59).contains(&mm)
+        || !(0..=60).contains(&ss)
+    {
         return None;
     }
     // Days from civil (Howard Hinnant's algorithm).
@@ -104,4 +123,32 @@ pub fn parse_exif_datetime(s: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
     Some(days * 86400 + hh * 3600 + mm * 60 + ss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn datetime_rejects_impossible_calendar_dates_and_negative_times() {
+        for value in [
+            "2023:02:29 00:00:00",
+            "2024:02:30 00:00:00",
+            "2024:04:31 00:00:00",
+            "2024:01:01 -1:00:00",
+            "2024:01:01 00:-1:00",
+            "2024:01:01 00:00:-1",
+            "999999999999999999:01:01 00:00:00",
+        ] {
+            assert_eq!(parse_exif_datetime(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn datetime_accepts_leap_day() {
+        assert_eq!(
+            parse_exif_datetime("2024:02:29 23:59:59"),
+            Some(1_709_251_199)
+        );
+    }
 }
