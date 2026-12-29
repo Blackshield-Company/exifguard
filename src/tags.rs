@@ -64,7 +64,7 @@ pub fn parse_utc_offset(s: &str) -> Option<i64> {
     }
     let h: i64 = h.parse().ok()?;
     let m: i64 = m.parse().ok()?;
-    if h > 14 || m > 59 {
+    if h > 14 || m > 59 || (h == 14 && m != 0) {
         return None;
     }
     Some(sign * (h * 3600 + m * 60))
@@ -150,5 +150,13 @@ mod tests {
             parse_exif_datetime("2024:02:29 23:59:59"),
             Some(1_709_251_199)
         );
+    }
+
+    #[test]
+    fn utc_offset_rejects_minutes_beyond_fourteen_hours() {
+        assert_eq!(parse_utc_offset("+14:00"), Some(50_400));
+        assert_eq!(parse_utc_offset("-14:00"), Some(-50_400));
+        assert_eq!(parse_utc_offset("+14:01"), None);
+        assert_eq!(parse_utc_offset("-14:30"), None);
     }
 }
