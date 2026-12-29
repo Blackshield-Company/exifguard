@@ -429,3 +429,70 @@ fn editing_software_on_a_phone_photo_is_still_flagged() {
     );
     assert!(codes.contains(&"SOFTWARE_TAG".to_string()), "{codes:?}");
 }
+
+fn build_exif_jpeg_without_sof(tiff: &[u8]) -> Vec<u8> {
+    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    let segment_len = (6 + tiff.len() + 2) as u16;
+    jpg.extend_from_slice(&segment_len.to_be_bytes());
+    jpg.extend_from_slice(b"Exif\0\0");
+    jpg.extend_from_slice(tiff);
+    jpg.extend_from_slice(&[0xFF, 0xD9]);
+    jpg
+}
+
+#[test]
+fn exif_dimensions_are_used_when_jpeg_has_no_frame() {
+    let dir = FixtureDir::new("exif-dimensions");
+    let tiff = build_tiff(&[
+        primary(exif::Tag::Make, ascii("TestCam")),
+        primary(exif::Tag::Model, ascii("Model X")),
+        primary(exif::Tag::DateTimeOriginal, ascii("2024:03:10 14:22:01")),
+        primary(exif::Tag::PixelXDimension, exif::Value::Long(vec![4032])),
+        primary(exif::Tag::PixelYDimension, exif::Value::Short(vec![3024])),
+    ]);
+    let path = dir.write("exif-only.jpg", &build_exif_jpeg_without_sof(&tiff));
+
+    let report = check_json(&path);
+    assert_eq!(
+        report["tags"]["image_dimensions"],
+        serde_json::json!([4032, 3024])
+    );
+    assert_eq!(flag_codes(&report), Vec::<String>::new());
+}
+
+#[test]
+fn exif_ascii_values_are_trimmed_before_analysis() {
+    let dir = FixtureDir::new("trimmed-ascii");
+    let tiff = build_tiff(&[
+        primary(exif::Tag::Make, ascii("  TestCam  ")),
+        primary(exif::Tag::Model, ascii("\tModel X  ")),
+        primary(exif::Tag::Software, ascii("  GIMP 2.10.38  ")),
+        primary(
+            exif::Tag::DateTimeOriginal,
+            ascii("  2024:03:10 14:22:01  "),
+        ),
+    ]);
+    let path = dir.write("trimmed.jpg", &build_jpeg(Some(&tiff), 4000, 3000));
+
+    let report = check_json(&path);
+    assert_eq!(report["tags"]["make"], "TestCam");
+    assert_eq!(report["tags"]["model"], "Model X");
+    assert_eq!(report["tags"]["software"], "GIMP 2.10.38");
+    assert_eq!(report["tags"]["datetime_original"], "2024:03:10 14:22:01");
+    assert_eq!(flag_codes(&report), vec!["SOFTWARE_TAG"]);
+}
+
+#[test]
+fn unparseable_embedded_thumbnail_does_not_abort_analysis() {
+    let dir = FixtureDir::new("bad-thumbnail-jpeg");
+    let tiff = build_tiff_with_jpeg_thumbnail(&camera_fields(), b"not a jpeg");
+    let path = dir.write("bad-thumbnail.jpg", &build_jpeg(Some(&tiff), 4000, 3000));
+
+    let report = check_json(&path);
+    assert_eq!(report["tags"]["thumbnail_present"], true);
+    assert_eq!(
+        report["tags"]["thumbnail_dimensions"],
+        serde_json::Value::Null
+    );
+    assert_eq!(flag_codes(&report), Vec::<String>::new());
+}

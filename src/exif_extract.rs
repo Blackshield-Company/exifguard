@@ -237,4 +237,41 @@ mod tests {
         ];
         assert_eq!(jpeg_dimensions(&jpg), Some((1920, 1080)));
     }
+
+    fn sof_jpeg(marker: u8, width: u16, height: u16) -> Vec<u8> {
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, marker, 0x00, 0x11, 0x08];
+        jpg.extend_from_slice(&height.to_be_bytes());
+        jpg.extend_from_slice(&width.to_be_bytes());
+        jpg.extend_from_slice(&[
+            0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9,
+        ]);
+        jpg
+    }
+
+    #[test]
+    fn jpeg_dims_supports_every_start_of_frame_variant() {
+        for marker in (0xC0..=0xCF).filter(|m| !matches!(m, 0xC4 | 0xC8 | 0xCC)) {
+            assert_eq!(
+                jpeg_dimensions(&sof_jpeg(marker, 1920, 1080)),
+                Some((1920, 1080)),
+                "SOF marker {marker:#04X}"
+            );
+        }
+    }
+
+    #[test]
+    fn jpeg_dims_skips_frame_like_bytes_inside_app_segments() {
+        let frame = sof_jpeg(0xC2, 1280, 720);
+        let mut jpg = vec![
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x08, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04,
+        ];
+        jpg.extend_from_slice(&frame[2..]);
+        assert_eq!(jpeg_dimensions(&jpg), Some((1280, 720)));
+    }
+
+    #[test]
+    fn jpeg_dims_rejects_zero_width_or_height() {
+        assert_eq!(jpeg_dimensions(&sof_jpeg(0xC0, 0, 1080)), None);
+        assert_eq!(jpeg_dimensions(&sof_jpeg(0xC0, 1920, 0)), None);
+    }
 }
