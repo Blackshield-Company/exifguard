@@ -154,10 +154,14 @@ pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         }
         let marker = bytes[i + 1];
         // SOF markers (excluding DHT/DAC/arith variants).
-        if matches!(marker, 0xC0..=0xCF)
-            && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
-            && i + 8 < bytes.len()
-        {
+        if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            if i + 3 >= bytes.len() {
+                return None;
+            }
+            let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+            if len < 8 || i + 2 + len > bytes.len() {
+                return None;
+            }
             let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
             let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
             if w > 0 && h > 0 {
@@ -205,5 +209,17 @@ mod tests {
     fn jpeg_dims_rejects_non_jpeg() {
         assert_eq!(jpeg_dimensions(b"hello world"), None);
         assert_eq!(jpeg_dimensions(&[]), None);
+    }
+
+    #[test]
+    fn jpeg_dims_rejects_invalid_sof_lengths() {
+        let short_sof = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x02, 0x08, 0x04, 0x38, 0x07, 0x80, 0xFF, 0xD9,
+        ];
+        let truncated_sof = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04, 0x38, 0x07, 0x80,
+        ];
+        assert_eq!(jpeg_dimensions(&short_sof), None);
+        assert_eq!(jpeg_dimensions(&truncated_sof), None);
     }
 }
