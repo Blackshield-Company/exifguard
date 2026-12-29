@@ -152,6 +152,12 @@ pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             i += 1;
             continue;
         }
+        while i + 1 < bytes.len() && bytes[i + 1] == 0xFF {
+            i += 1;
+        }
+        if i + 1 >= bytes.len() {
+            break;
+        }
         let marker = bytes[i + 1];
         // SOF markers (excluding DHT/DAC/arith variants).
         if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
@@ -221,5 +227,14 @@ mod tests {
         ];
         assert_eq!(jpeg_dimensions(&short_sof), None);
         assert_eq!(jpeg_dimensions(&truncated_sof), None);
+    }
+
+    #[test]
+    fn jpeg_dims_allows_fill_bytes_before_sof() {
+        let jpg = [
+            0xFF, 0xD8, 0xFF, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04, 0x38, 0x07, 0x80, 0x03, 0x01,
+            0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9,
+        ];
+        assert_eq!(jpeg_dimensions(&jpg), Some((1920, 1080)));
     }
 }
