@@ -155,3 +155,81 @@ fn fmt_dims(d: Option<(u32, u32)>) -> String {
         None => "(unknown)".into(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flags::detect_flags;
+
+    fn report(path: &str, tags: TagData) -> AnalysisReport {
+        let findings = detect_flags(&tags);
+        AnalysisReport::new(path.into(), tags, findings)
+    }
+
+    #[test]
+    fn empty_scan_table_reports_that_no_jpegs_were_found() {
+        assert_eq!(format_scan_table(&[]), "No JPEG/JPG files found.\n");
+    }
+
+    #[test]
+    fn check_report_shows_missing_metadata_and_singular_finding() {
+        let report = report("evidence/photo.jpg", TagData::default());
+        let text = format_check_report(&report);
+
+        assert!(!report.clean);
+        assert!(text.starts_with("exifguard report: evidence/photo.jpg\n"));
+        assert!(text.contains("EXIF present:      no\n"));
+        assert!(text.contains("Camera Make:       (missing)\n"));
+        assert!(text.contains("Camera Model:      (missing)\n"));
+        assert!(text.contains("DateTimeOriginal:  (missing)\n"));
+        assert!(text.contains("Software:          (none)\n"));
+        assert!(text.contains("Image dimensions:  (unknown)\n"));
+        assert!(text.contains("Thumbnail:         absent\n"));
+        assert!(text.contains("Findings (1 flag raised)"));
+        assert!(text.contains("1. [NO_EXIF] No EXIF metadata found\n"));
+        assert!(text.contains("Detail: No EXIF segment present in file\n"));
+        assert!(text.contains("Why it matters:"));
+        assert!(text.contains("flags are investigative leads, not proof of tampering"));
+    }
+
+    #[test]
+    fn clean_check_report_states_the_limits_of_a_clean_result() {
+        let tags = TagData {
+            has_exif: true,
+            make: Some("TestCam".into()),
+            model: Some("Model X".into()),
+            datetime_original: Some("2024:03:10 14:22:01".into()),
+            image_dimensions: Some((4000, 3000)),
+            ..Default::default()
+        };
+        let report = report("original.jpg", tags);
+        let text = format_check_report(&report);
+
+        assert!(report.clean);
+        assert!(text.contains("Findings\n--------\nNo flags raised."));
+        assert!(text.contains("This does NOT prove the photo is authentic"));
+        assert!(!text.contains("Reminder: flags are investigative leads"));
+    }
+
+    #[test]
+    fn scan_table_distinguishes_clean_rows_and_counts_flagged_files() {
+        let clean = report(
+            "clean.jpg",
+            TagData {
+                has_exif: true,
+                make: Some("TestCam".into()),
+                model: Some("Model X".into()),
+                datetime_original: Some("2024:03:10 14:22:01".into()),
+                ..Default::default()
+            },
+        );
+        let flagged = report("edited.jpg", TagData::default());
+        let text = format_scan_table(&[clean, flagged]);
+
+        assert!(text.contains("clean.jpg       0  clean\n"));
+        assert!(text.contains("edited.jpg      1  NO_EXIF\n"));
+        assert!(text.contains("\n2 file(s) scanned, 1 flagged.\n"));
+        assert!(text
+            .ends_with("Flags are leads, not proof — run `exifguard check <file>` for details.\n"));
+    }
+}
