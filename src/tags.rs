@@ -159,4 +159,69 @@ mod tests {
         assert_eq!(parse_utc_offset("+14:01"), None);
         assert_eq!(parse_utc_offset("-14:30"), None);
     }
+
+    #[test]
+    fn datetime_accepts_supported_year_boundaries() {
+        assert_eq!(
+            parse_exif_datetime("0001:01:01 00:00:00"),
+            Some(-62_135_596_800)
+        );
+        assert_eq!(
+            parse_exif_datetime("9999:12:31 23:59:59"),
+            Some(253_402_300_799)
+        );
+        assert_eq!(parse_exif_datetime("0000:01:01 00:00:00"), None);
+    }
+
+    #[test]
+    fn datetime_applies_gregorian_century_leap_rules() {
+        assert_eq!(
+            parse_exif_datetime("2000:02:29 00:00:00"),
+            Some(951_782_400)
+        );
+        assert_eq!(
+            parse_exif_datetime("2400:02:29 00:00:00"),
+            Some(13_574_563_200)
+        );
+        assert_eq!(parse_exif_datetime("1900:02:29 00:00:00"), None);
+        assert_eq!(parse_exif_datetime("2100:02:29 00:00:00"), None);
+    }
+
+    #[test]
+    fn datetime_rejects_invalid_layouts_and_clock_boundaries() {
+        for value in [
+            "2024-01-01 00:00:00",
+            "2024:1:01 00:00:00",
+            "2024:01:1 00:00:00",
+            "2024:01:01 0:00:00",
+            "2024:01:01",
+            "2024:01:01 00:00:00 extra",
+            "2024:00:01 00:00:00",
+            "2024:01:00 00:00:00",
+            "2024:01:01 24:00:00",
+            "2024:01:01 00:60:00",
+            "2024:01:01 00:00:61",
+        ] {
+            assert_eq!(parse_exif_datetime(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn utc_offset_enforces_shape_and_component_ranges() {
+        assert_eq!(parse_utc_offset("  +05:45  "), Some(20_700));
+        assert_eq!(parse_utc_offset("-03:30"), Some(-12_600));
+        assert_eq!(parse_utc_offset("-00:00"), Some(0));
+        for value in [
+            "+2:00",
+            "+02:0",
+            "+02:00:00",
+            "+0200",
+            "++02:00",
+            "+0a:00",
+            "+02:0a",
+            "+13:60",
+        ] {
+            assert_eq!(parse_utc_offset(value), None, "{value}");
+        }
+    }
 }

@@ -462,6 +462,35 @@ mod tests {
     }
 
     #[test]
+    fn datetime_mtime_rule_has_an_inclusive_boundary() {
+        for offset in [None, Some("+02:00")] {
+            let mut t = clean_data();
+            t.datetime_original = Some("2024:03:10 14:00:00".into());
+            t.offset_time_original = offset.map(str::to_string);
+            let capture = t.datetime_original_epoch().unwrap();
+            let offset_secs = offset
+                .and_then(crate::tags::parse_utc_offset)
+                .unwrap_or_default();
+            let slack = if offset.is_none() {
+                MAX_UTC_OFFSET_SECS
+            } else {
+                0
+            };
+            let earliest_possible_capture = capture - offset_secs - slack;
+
+            t.file_mtime = Some(earliest_possible_capture);
+            assert!(detect_flags(&t).is_empty(), "offset: {offset:?}");
+
+            t.file_mtime = Some(earliest_possible_capture - 1);
+            assert_eq!(
+                codes(&detect_flags(&t)),
+                vec![FlagCode::DateTimeMtimeMismatch],
+                "offset: {offset:?}"
+            );
+        }
+    }
+
+    #[test]
     fn dcf_letterboxed_thumbnail_on_3_2_image_is_not_flagged() {
         let mut t = clean_data();
         t.image_dimensions = Some((6000, 4000)); // 3:2 DSLR
